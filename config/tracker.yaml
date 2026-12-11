@@ -1,0 +1,36 @@
+mmdetection3d_tracker:
+  ros__parameters:
+    cloud_topic: /ground_map_filter/non_ground
+    map_topic: /map
+    map_frame: map
+    base_frame: base_footprint
+    # Empty uses the cloud frame. Set to the physical LiDAR frame for pretransformed input.
+    lidar_frame: ""
+    require_map: true
+    occupied_threshold: 50
+    map_assoc_dist: 0.50
+    roi_radius: 50.0
+    z_min: -0.5
+    z_max: 1.80
+    process_hz: 10.0
+    max_cloud_lag: 1.0
+    tf_timeout: 0.05
+    pose_jump_min: 0.18
+    freeze_duration: 0.70
+    model_path: ""  # Empty selects the installed CenterPoint model.
+    use_cuda: true
+    score_threshold: 0.30
+    kalman_q: 1.0
+    kalman_r: 0.05
+    d_max: 1.35
+    v_cap: 10.0
+    coast_frames: 3
+    max_track_gap: 0.8
+    t_win: 0.50
+    d_win_min: 0.12
+    v_dyn: 0.30
+    v_stat: 0.25
+    t_dyn: 0.40
+    t_settle: 2.0
+    marker_topic: /mmdetection3d_tracker/markers
+    marker_lifetime: 0.5

@@ -1,0 +1,6 @@
+<launch>
+  <arg name="params_file" default="$(find-pkg-share mmdetection3d_tracker)/config/tracker.yaml"/>
+  <node pkg="mmdetection3d_tracker" exec="tracker" name="mmdetection3d_tracker" output="screen">
+    <param from="$(var params_file)"/>
+  </node>
+</launch>
