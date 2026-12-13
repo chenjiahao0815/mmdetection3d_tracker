@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(mmdetection3d_tracker LANGUAGES CXX)
+project(mmdetection3d_tracker LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
@@ -7,6 +7,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 find_package(ament_cmake REQUIRED)
 find_package(Eigen3 REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
 foreach(dep ament_index_cpp rclcpp sensor_msgs nav_msgs visualization_msgs geometry_msgs std_msgs tf2_ros tf2_eigen tf2_geometry_msgs)
   find_package(${dep} REQUIRED)
 endforeach()
@@ -15,16 +16,26 @@ find_library(ORT_LIBRARY onnxruntime HINTS ENV ONNXRUNTIME_ROOT PATH_SUFFIXES li
 if(NOT ORT_INCLUDE OR NOT ORT_LIBRARY)
   message(FATAL_ERROR "Set ONNXRUNTIME_ROOT to an ONNX Runtime C++ SDK installation")
 endif()
-add_library(vehicle_tracker STATIC src/centerpoint.cpp src/tracker.cpp src/distance_grid.cpp src/cloud.cpp)
+rosidl_generate_interfaces(${PROJECT_NAME}
+  "msg/Vehicle.msg"
+  "msg/VehicleArray.msg"
+  DEPENDENCIES std_msgs geometry_msgs)
+rosidl_get_typesupport_target(tracker_typesupport ${PROJECT_NAME} "rosidl_typesupport_cpp")
+ament_export_dependencies(rosidl_default_runtime)
+
+add_library(vehicle_tracker STATIC
+  src/centerpoint.cpp src/cloud.cpp src/distance_grid.cpp
+  src/geometry/clusterer.cpp src/geometry/geometry_tracker.cpp src/geometry/vehicle_motion.cpp
+  src/car_evidence.cpp src/tracker.cpp)
 target_include_directories(vehicle_tracker PUBLIC include PRIVATE ${ORT_INCLUDE})
 target_link_libraries(vehicle_tracker Eigen3::Eigen ${ORT_LIBRARY})
-ament_target_dependencies(vehicle_tracker sensor_msgs nav_msgs tf2_geometry_msgs)
+ament_target_dependencies(vehicle_tracker rclcpp sensor_msgs nav_msgs tf2_geometry_msgs)
 add_executable(tracker src/node.cpp src/markers.cpp)
-target_link_libraries(tracker vehicle_tracker)
+target_link_libraries(tracker vehicle_tracker ${tracker_typesupport})
 ament_target_dependencies(tracker ament_index_cpp rclcpp sensor_msgs geometry_msgs std_msgs visualization_msgs tf2_eigen tf2_ros)
 install(TARGETS tracker DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch config models DESTINATION share/${PROJECT_NAME})
-install(FILES README.md DESTINATION share/${PROJECT_NAME})
+install(FILES README.md tools/runtime.bash DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_tracker test/test_tracker.cpp)

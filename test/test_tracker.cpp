@@ -3,29 +3,166 @@
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <cstring>
 #include <gtest/gtest.h>
+
 using namespace mmdetection3d_tracker;
 
-TEST(Tracker, AssociationMotionAndExpiry)
+namespace
 {
-  Tracker tracker({});
-  Box moving{{0., 0., 1.}, {4., 2., 1.5}, Eigen::Quaterniond::Identity(), .9};
-  Box parked = moving;
-  parked.center.y() = 4.;
-  for (int i = 0; i <= 55; ++i) {
-    moving.center.x() = .1 * i;
-    auto boxes = i % 2 ? std::vector<Box>{parked, moving} : std::vector<Box>{moving, parked};
-    const auto & tracks = tracker.update(boxes, i * .1, false);
-    ASSERT_EQ(tracks.size(), 2u);
-    if (i == 55) {
-      EXPECT_EQ(tracks[0].id, 1);
-      EXPECT_EQ(tracks[0].state, State::Dynamic);
-      EXPECT_NEAR(tracks[0].kf.velocity().x(), 1., .05);
-      EXPECT_EQ(tracks[1].state, State::Static);
+Box car(double x, double y = 0.)
+{
+  return {{x, y, .9}, {4., 1.8, 1.6}, Eigen::Quaterniond::Identity(), .9};
+}
+
+std::vector<Eigen::Vector3d> outline(double x, double y = 0., int half_length = 20, int half_width = 9)
+{
+  std::vector<Eigen::Vector3d> points;
+  for (int a = -half_length; a <= half_length; ++a) {
+    for (int b = -half_width; b <= half_width; ++b) {
+      if (std::abs(a) == half_length || std::abs(b) == half_width) {
+        points.emplace_back(x + .1 * a, y + .1 * b, .9);
+      }
     }
   }
-  EXPECT_EQ(tracker.update({}, 5.6, false).front().missed, 1);
-  EXPECT_EQ(tracker.update({moving}, 5.7, false).front().id, 1);
-  EXPECT_TRUE(tracker.update({}, 7., false).empty());
+  return points;
+}
+
+std::vector<Track> frame(
+  Tracker & tracker, int i, const std::vector<Box> & boxes,
+  const std::vector<Eigen::Vector3d> & points, bool freeze = false)
+{
+  return tracker.update(boxes, points, DistanceGrid{}, .5, Eigen::Vector2d::Zero(),
+    rclcpp::Time(1000000000LL + i * 100000000LL, RCL_ROS_TIME), freeze);
+}
+}  // namespace
+
+TEST(Tracker, MovingCarAndParkedCar)
+{
+  Tracker tracker({});
+  for (int i = 0; i <= 50; ++i) {
+    auto points = outline(.1 * i);
+    auto parked = outline(0., 4.);
+    points.insert(points.end(), parked.begin(), parked.end());
+    std::vector<Box> boxes{car(.1 * i), car(0., 4.)};
+    if (i % 2) {
+      std::swap(boxes[0], boxes[1]);
+    }
+    const auto tracks = frame(tracker, i, boxes, points);
+    if (i == 0) {
+      EXPECT_TRUE(tracks.empty());
+    } else if (i == 50) {
+      ASSERT_EQ(tracks.size(), 2u);
+      for (const auto & t : tracks) {
+        if (t.box.center.y() == 0.) {
+          EXPECT_EQ(t.state, State::Dynamic);
+          EXPECT_NEAR(t.velocity.x(), 1., .05);
+        } else {
+          EXPECT_EQ(t.state, State::Static);
+          EXPECT_TRUE(t.velocity.isZero());
+        }
+      }
+    }
+  }
+}
+
+TEST(Tracker, ShortDropoutUsesOnlyRealPointsAndExpires)
+{
+  Tracker tracker({});
+  int id = 0;
+  for (int i = 0; i <= 30; ++i) {
+    auto tracks = frame(tracker, i, {car(.1 * i)}, outline(.1 * i));
+    if (i == 30) {
+      ASSERT_EQ(tracks.size(), 1u);
+      id = tracks[0].id;
+      ASSERT_EQ(tracks[0].state, State::Dynamic);
+    }
+  }
+  for (int i = 31; i <= 46; ++i) {
+    auto tracks = frame(tracker, i, {}, outline(.1 * i));
+    if (i == 35) {
+      ASSERT_EQ(tracks.size(), 1u);
+      EXPECT_EQ(tracks[0].state, State::Dynamic);
+      EXPECT_EQ(tracks[0].id, id);
+      EXPECT_NEAR(tracks[0].box.center.x(), 3.5, .05);
+      EXPECT_NEAR(tracks[0].detection_age, .5, 1e-6);
+    }
+    if (i >= 45) {
+      EXPECT_TRUE(tracks.empty());
+    }
+  }
+}
+
+TEST(Tracker, NoPointOrSingleFalseBoxCannotConfirmCar)
+{
+  Tracker tracker({});
+  for (int i = 0; i < 40; ++i) {
+    std::vector<Box> boxes;
+    if (i == 18) {
+      boxes.push_back(car(.1 * i));
+    }
+    EXPECT_TRUE(frame(tracker, i, boxes, outline(.1 * i, 0., 8, 4)).empty());
+  }
+  EXPECT_TRUE(frame(tracker, 40, {car(4.)}, outline(4.)).empty());
+  ASSERT_EQ(frame(tracker, 41, {car(4.1)}, outline(4.1)).size(), 1u);
+  EXPECT_TRUE(frame(tracker, 42, {car(4.2)}, {}).empty());
+  EXPECT_TRUE(frame(tracker, 43, {car(4.3)}, outline(4.3)).empty());
+}
+
+TEST(Tracker, OneBoxCannotLabelTwoClustersAndRejectsSideTarget)
+{
+  Tracker tracker({});
+  auto points = outline(.35, .7, 7, 1);
+  auto body = outline(0., -.65, 19, 1);
+  points.insert(points.end(), body.begin(), body.end());
+  frame(tracker, 0, {car(0.)}, points);
+  auto result = frame(tracker, 1, {car(0.)}, points);
+  ASSERT_EQ(result.size(), 1u);
+  EXPECT_LT(result.front().observation.y(), 0.);
+  tracker.clear();
+  for (int i = 0; i < 10; ++i) {
+    EXPECT_TRUE(frame(tracker, i, {car(0.)}, outline(0., 1.9, 8, 2)).empty());
+  }
+}
+
+TEST(Tracker, MovingVisibleFaceWithFixedBoxIsNotMovingCar)
+{
+  Tracker tracker({});
+  for (int i = 0; i <= 30; ++i) {
+    auto tracks = frame(tracker, i, {car(i == 16 ? 1. : 0.)}, outline(-1.5 + .1 * i, 0., 8, 4));
+    for (const auto & t : tracks) {
+      EXPECT_NE(t.state, State::Dynamic);
+      EXPECT_TRUE(t.velocity.isZero());
+    }
+  }
+}
+
+TEST(Tracker, TimeJumpResetFreezeAndObservedRadius)
+{
+  TrackingParams params;
+  params.vehicle_radius = 8.;
+  Tracker tracker(params);
+  frame(tracker, 0, {car(8.5)}, outline(8.5));
+  EXPECT_TRUE(frame(tracker, 1, {car(8.3)}, outline(8.3)).empty());
+  ASSERT_EQ(frame(tracker, 2, {car(8.1)}, outline(7.9)).size(), 1u);
+  EXPECT_TRUE(frame(tracker, 2, {car(8.1)}, outline(7.9)).empty());
+  EXPECT_TRUE(frame(tracker, 1, {car(7.9)}, outline(7.9)).empty());
+  EXPECT_TRUE(frame(tracker, 10, {car(7.9)}, outline(7.9)).empty());
+  for (int i = 11; i < 40; ++i) {
+    const double x = 7.9 - .1 * (i - 10);
+    auto tracks = frame(tracker, i, {car(x)}, outline(x), true);
+    ASSERT_EQ(tracks.size(), 1u);
+    EXPECT_EQ(tracks.front().state, State::Pending);
+    EXPECT_TRUE(tracks.front().velocity.isZero());
+  }
+}
+
+TEST(Tracker, RejectsInvalidParameters)
+{
+  TrackingParams params;
+  params.min_car_hits = 0;
+  EXPECT_THROW(Tracker{params}, std::invalid_argument);
+  params.min_car_hits = 2;
+  params.min_box_coverage = 1.5;
+  EXPECT_THROW(Tracker{params}, std::invalid_argument);
 }
 
 TEST(Preprocess, MapHeightRobotRadiusAndOriginalPointDensity)
@@ -54,8 +191,40 @@ TEST(Preprocess, MapHeightRobotRadiusAndOriginalPointDensity)
   world.translation() = Eigen::Vector3d(2., 2., .5);
   auto filtered = filterCloud(cloud, world, Eigen::Isometry3d::Identity(), {2., 2.},
                               grid, {-.5, 1.8, 5., .51});
-  ASSERT_EQ(filtered.size(), 2u);
-  EXPECT_FLOAT_EQ(filtered[0][0], 1.f);
-  EXPECT_FLOAT_EQ(filtered[1][0], 1.01f);
-  EXPECT_FLOAT_EQ(filtered[1][3], 0.f);
+  ASSERT_EQ(filtered.lidar.size(), 2u);
+  ASSERT_EQ(filtered.world.size(), filtered.lidar.size());
+  EXPECT_NEAR(filtered.world[0].x(), 3., 1e-6);
+  EXPECT_FLOAT_EQ(filtered.lidar[0][0], 1.f);
+  EXPECT_FLOAT_EQ(filtered.lidar[1][0], 1.01f);
+  EXPECT_FLOAT_EQ(filtered.lidar[1][3], 0.f);
+}
+
+TEST(Tracker, SlowCarStartsAndStops)
+{
+  Tracker tracker({});
+  for (int i = 0; i <= 85; ++i) {
+    const double x = .05 * std::min(i, 45);
+    auto tracks = frame(tracker, i, {car(x)}, outline(x));
+    if (i == 35) {
+      ASSERT_EQ(tracks.size(), 1u);
+      EXPECT_EQ(tracks.front().state, State::Dynamic);
+      EXPECT_NEAR(tracks.front().velocity.x(), .5, .08);
+    }
+    if (i == 85) {
+      ASSERT_EQ(tracks.size(), 1u);
+      EXPECT_EQ(tracks.front().state, State::Static);
+      EXPECT_TRUE(tracks.front().velocity.isZero());
+    }
+  }
+}
+
+TEST(Tracker, OppositeBoxDirectionCannotConfirmMotion)
+{
+  Tracker tracker({});
+  for (int i = 0; i <= 15; ++i) {
+    auto tracks = frame(tracker, i, {car(.8 - .1 * i)}, outline(-.8 + .1 * i, 0., 8, 4));
+    for (const auto & t : tracks) {
+      EXPECT_NE(t.state, State::Dynamic);
+    }
+  }
 }

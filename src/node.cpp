@@ -1,5 +1,6 @@
 #include "mmdetection3d_tracker/cloud.hpp"
 #include "mmdetection3d_tracker/markers.hpp"
+#include "vehicles.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <tf2_eigen/tf2_eigen.hpp>
 #include <tf2_ros/transform_listener.h>
@@ -32,26 +33,41 @@ public:
     lifetime_ = declare_parameter("marker_lifetime", .5);
 
     TrackingParams p;
+    p.vehicle_radius = declare_parameter("vehicle_radius", p.vehicle_radius);
+    p.box_match_distance = declare_parameter("box_match_distance", p.box_match_distance);
+    p.box_margin = declare_parameter("box_margin", p.box_margin);
+    p.min_box_coverage = declare_parameter("min_box_coverage", p.min_box_coverage);
+    p.min_car_hits = declare_parameter("min_car_hits", p.min_car_hits);
+    p.evidence_window = declare_parameter("evidence_window", p.evidence_window);
+    p.box_motion_window = declare_parameter("box_motion_window", p.box_motion_window);
+    p.min_box_travel = declare_parameter("min_box_travel", p.min_box_travel);
+    p.voxel_leaf = declare_parameter("voxel_leaf", p.voxel_leaf);
+    p.cluster_tolerance = declare_parameter("cluster_tolerance", p.cluster_tolerance);
+    p.min_cluster_points = declare_parameter("min_cluster_points", p.min_cluster_points);
+    p.min_dynamic_extent = declare_parameter("min_dynamic_extent", p.min_dynamic_extent);
+    p.vehicle_max_extent = declare_parameter("vehicle_max_extent", p.vehicle_max_extent);
+    p.vehicle_min_top_z = declare_parameter("vehicle_min_top_z", p.vehicle_min_top_z);
     p.kalman_q = declare_parameter("kalman_q", p.kalman_q);
     p.kalman_r = declare_parameter("kalman_r", p.kalman_r);
     p.d_max = declare_parameter("d_max", p.d_max);
     p.v_cap = declare_parameter("v_cap", p.v_cap);
     p.coast_frames = declare_parameter("coast_frames", p.coast_frames);
     p.max_track_gap = declare_parameter("max_track_gap", p.max_track_gap);
-    p.t_win = declare_parameter("t_win", p.t_win);
+    p.rigid_span = declare_parameter("rigid_span", p.rigid_span);
     p.d_win_min = declare_parameter("d_win_min", p.d_win_min);
     p.v_dyn = declare_parameter("v_dyn", p.v_dyn);
     p.v_stat = declare_parameter("v_stat", p.v_stat);
     p.t_dyn = declare_parameter("t_dyn", p.t_dyn);
     p.t_settle = declare_parameter("t_settle", p.t_settle);
+    p.vehicle_min_travel = declare_parameter("vehicle_min_travel", p.vehicle_min_travel);
+    p.vehicle_motion_timeout = declare_parameter("vehicle_motion_timeout", p.vehicle_motion_timeout);
     v_cap_ = p.v_cap;
     const auto score = declare_parameter("score_threshold", .30);
-    if (!(p.kalman_q >= 0 && p.kalman_r > 0 && p.d_max > 0 && p.v_cap >= 0 &&
-          p.coast_frames >= 0 && p.max_track_gap > 0 && p.t_win > 0 && p.d_win_min >= 0 &&
-          p.v_dyn > p.v_stat && p.v_stat >= 0 && p.t_dyn >= 0 && p.t_settle >= 0 &&
-          filter_.radius > 0 && filter_.map_dist >= 0 && filter_.z_min <= filter_.z_max &&
-          score > 0 && score < 1 && timeout_ >= 0 && lifetime_ > 0)) {
-      throw std::invalid_argument("Invalid filter, tracking, or score parameter");
+    if (!(filter_.radius >= p.vehicle_radius && filter_.map_dist >= 0 &&
+          filter_.z_min <= filter_.z_max && score > 0 && score < 1 &&
+          hz_ >= 0 && lag_ >= 0 && timeout_ >= 0 && lifetime_ > 0 &&
+          pose_jump_ >= 0 && freeze_duration_ >= 0)) {
+      throw std::invalid_argument("Check filter parameters, vehicle radius and model threshold");
     }
     tracker_ = std::make_unique<Tracker>(p);
     auto path = declare_parameter<std::string>("model_path", "");
@@ -77,6 +93,8 @@ public:
         }
         grid_.update(*msg, threshold_);
       });
+    vehicles_ = create_publisher<msg::VehicleArray>(
+      declare_parameter("vehicle_topic", "/mmdetection3d_tracker/vehicles"), 1);
     markers_ = create_publisher<visualization_msgs::msg::MarkerArray>(
       declare_parameter("marker_topic", "/mmdetection3d_tracker/markers"), 1);
     cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
@@ -121,14 +139,14 @@ private:
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "TF: %s", e.what());
       return;
     }
-    std::vector<LidarPoint> points;
+    FilteredCloud points;
     try {
       points = filterCloud(msg, cloud_tf, model_tf.inverse() * cloud_tf, robot, grid_, filter_);
     } catch (const std::invalid_argument & e) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "Cloud: %s", e.what());
       return;
     }
-    auto boxes = detector_->detect(points);
+    auto boxes = detector_->detect(points.lidar);
     for (Box & box : boxes) {
       box.center = model_tf * box.center;
       box.orientation = Eigen::Quaterniond(model_tf.rotation()) * box.orientation;
@@ -139,9 +157,11 @@ private:
     }
     last_ = at;
     last_robot_ = robot;
-    const auto & tracks = tracker_->update(boxes, at, at < freeze_until_);
+    const auto tracks = tracker_->update(
+      boxes, points.world, grid_, filter_.map_dist, robot, stamp, at < freeze_until_);
     auto header = msg.header;
     header.frame_id = map_frame_;
+    vehicles_->publish(makeVehicles(header, tracks));
     markers_->publish(makeMarkers(header, tracks, lifetime_, visible_));
   }
   tf2_ros::Buffer buffer_;
@@ -159,6 +179,7 @@ private:
   std::unique_ptr<CenterPoint> detector_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
+  rclcpp::Publisher<msg::VehicleArray>::SharedPtr vehicles_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr markers_;
 };
 }

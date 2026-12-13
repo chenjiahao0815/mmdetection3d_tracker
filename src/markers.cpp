@@ -13,9 +13,6 @@ visualization_msgs::msg::MarkerArray makeMarkers(const std_msgs::msg::Header & h
   visualization_msgs::msg::MarkerArray out;
   std::set<int> visible;
   for (const auto & t : tracks) {
-    if (t.missed) {
-      continue;
-    }
     visible.insert(t.id);
     Marker box;
     box.ns = "car_box";
@@ -24,8 +21,8 @@ visualization_msgs::msg::MarkerArray makeMarkers(const std_msgs::msg::Header & h
     box.header = header;
     box.lifetime = rclcpp::Duration::from_seconds(lifetime);
     box.pose.orientation = tf2::toMsg(t.box.orientation);
-    box.pose.position.x = t.kf.position().x();
-    box.pose.position.y = t.kf.position().y();
+    box.pose.position.x = t.box.center.x();
+    box.pose.position.y = t.box.center.y();
     box.pose.position.z = t.box.center.z();
     box.scale.x = t.box.size.x();
     box.scale.y = t.box.size.y();
@@ -48,7 +45,10 @@ visualization_msgs::msg::MarkerArray makeMarkers(const std_msgs::msg::Header & h
       t.state == State::Static ? "static" : "pending";
     std::ostringstream label;
     label << "car #" << t.id << " " << state << " " << std::fixed << std::setprecision(2)
-          << t.kf.speed() << " m/s";
+          << t.velocity.norm() << " m/s";
+    if (t.detection_age > 0.) {
+      label << "  held " << std::setprecision(1) << t.detection_age << " s";
+    }
     text.text = label.str();
     out.markers.push_back(text);
 
@@ -60,10 +60,10 @@ visualization_msgs::msg::MarkerArray makeMarkers(const std_msgs::msg::Header & h
     arrow.scale.x = .10;
     arrow.scale.y = .22;
     arrow.scale.z = .24;
-    if (t.state == State::Dynamic && t.kf.speed() > 1e-4) {
+    if (t.state == State::Dynamic && t.velocity.norm() > 1e-4) {
       arrow.points.resize(2);
-      arrow.points.back().x = t.kf.velocity().x();
-      arrow.points.back().y = t.kf.velocity().y();
+      arrow.points.back().x = t.velocity.x();
+      arrow.points.back().y = t.velocity.y();
     } else {
       arrow.action = Marker::DELETE;
     }

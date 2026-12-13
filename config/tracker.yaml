@@ -4,33 +4,56 @@ mmdetection3d_tracker:
     map_topic: /map
     map_frame: map
     base_frame: base_footprint
-    # Empty uses the cloud frame. Set to the physical LiDAR frame for pretransformed input.
-    lidar_frame: ""
+    lidar_frame: ""             # 点云已被变换到其他坐标系时，填写物理雷达坐标系
     require_map: true
     occupied_threshold: 50
     map_assoc_dist: 0.50
-    roi_radius: 50.0
-    z_min: -0.5
+    roi_radius: 50.0            # 保留背景参照和进场前历史
+    vehicle_radius: 10.0        # 按本帧可见点质心筛选输出，可改为 8.0
+    z_min: -0.5                 # MK38 仅有原始点云，回放时覆盖为 0.50
     z_max: 1.80
     process_hz: 10.0
     max_cloud_lag: 1.0
     tf_timeout: 0.05
     pose_jump_min: 0.18
     freeze_duration: 0.70
-    model_path: ""  # Empty selects the installed CenterPoint model.
+
+    # 第一阶段，在雷达坐标系用原始密度点云检测 car
+    model_path: ""
     use_cuda: true
     score_threshold: 0.30
+
+    # 点簇与车框一对一匹配。距离用 m，时间用 s
+    box_match_distance: 2.5
+    box_margin: 0.25            # 沿车框局部坐标向四周各扩展
+    min_box_coverage: 0.50      # 至少一半实测点落在扩展后的水平车框内
+    min_car_hits: 2             # 同一几何 ID 在时间窗内至少命中几帧
+    evidence_window: 1.5        # 短时漏框期间仍要求每帧都有真实点簇
+    box_motion_window: 2.5      # 实测车框中心位移的回看时间
+    min_box_travel: 0.50        # 沿几何速度方向的最小投影位移，0 关闭此复核
+
+    # 第二阶段，在 map 系判断刚体平移
+    voxel_leaf: 0.08
+    cluster_tolerance: 0.50
+    min_cluster_points: 8
+    min_dynamic_extent: 1.0
+    vehicle_max_extent: 7.0
+    vehicle_min_top_z: 0.50
     kalman_q: 1.0
     kalman_r: 0.05
     d_max: 1.35
     v_cap: 10.0
     coast_frames: 3
-    max_track_gap: 0.8
-    t_win: 0.50
+    max_track_gap: 0.5          # 帧间隔超时后清除几何轨迹和类别记录
+    rigid_span: 0.65
     d_win_min: 0.12
     v_dyn: 0.30
     v_stat: 0.25
     t_dyn: 0.40
     t_settle: 2.0
+    vehicle_min_travel: 1.0
+    vehicle_motion_timeout: 1.0
+
+    vehicle_topic: /mmdetection3d_tracker/vehicles
     marker_topic: /mmdetection3d_tracker/markers
     marker_lifetime: 0.5
